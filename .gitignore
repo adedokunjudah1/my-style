@@ -1,0 +1,25 @@
+# Android build output
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+/app/build/
+
+# Keystores and secrets are NEVER committed
+*.jks
+*.keystore
+keystore.properties
+release.keystore
+.env
+.dev.vars
+
+# Local tooling
+/node_modules/
+worker/node_modules/
+worker/.wrangler/
+.tmp/

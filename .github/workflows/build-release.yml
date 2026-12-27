@@ -1,0 +1,139 @@
+name: Build Release APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: my-style-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build signed release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare release keystore
+        env:
+          KS_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRETS_TOKEN: ${{ secrets.REPO_SECRETS_TOKEN }}
+          GH_TOKEN: ${{ secrets.REPO_SECRETS_TOKEN }}
+        run: |
+          set -euo pipefail
+          KS_PATH="$RUNNER_TEMP/release.keystore"
+          if [ -n "${KS_BASE64}" ] && [ -n "${KS_PASSWORD}" ] && [ -n "${KS_ALIAS}" ] && [ -n "${KS_KEY_PASSWORD}" ]; then
+            echo "Using the release keystore from GitHub secrets."
+            printf '%s' "${KS_BASE64}" | base64 -d > "$KS_PATH"
+            STORE_PASS="${KS_PASSWORD}"
+            ALIAS="${KS_ALIAS}"
+            KEY_PASS="${KS_KEY_PASSWORD}"
+          else
+            echo "Keystore secrets not found. Generating a new release keystore."
+            STORE_PASS="$(openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 24)"
+            ALIAS="mystyle"
+            KEY_PASS="${STORE_PASS}"
+            keytool -genkeypair -v -keystore "$KS_PATH" -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "${STORE_PASS}" -keypass "${KEY_PASS}" \
+              -dname "CN=My Style, OU=Personal, O=My Style, L=Lagos, ST=Lagos, C=NG"
+            KS_BASE64="$(base64 -w 0 "$KS_PATH")"
+            if [ -n "${SECRETS_TOKEN}" ]; then
+              echo "Storing the new keystore in GitHub secrets for future updates."
+              printf '%s' "${KS_BASE64}" | gh secret set KEYSTORE_BASE64 --repo "${GITHUB_REPOSITORY}"
+              printf '%s' "${STORE_PASS}" | gh secret set KEYSTORE_PASSWORD --repo "${GITHUB_REPOSITORY}"
+              printf '%s' "${ALIAS}" | gh secret set KEY_ALIAS --repo "${GITHUB_REPOSITORY}"
+              printf '%s' "${KEY_PASS}" | gh secret set KEY_PASSWORD --repo "${GITHUB_REPOSITORY}"
+            else
+              echo "::warning::New keystore generated but REPO_SECRETS_TOKEN is not set, so it could not be stored automatically. Save KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD as repository secrets for future updates."
+            fi
+          fi
+          echo "KEYSTORE_FILE=${KS_PATH}" >> "$GITHUB_ENV"
+          {
+            echo "KEYSTORE_PASSWORD<<__KS_EOF__"
+            echo "${STORE_PASS}"
+            echo "__KS_EOF__"
+          } >> "$GITHUB_ENV"
+          {
+            echo "KEY_ALIAS<<__KS_EOF__"
+            echo "${ALIAS}"
+            echo "__KS_EOF__"
+          } >> "$GITHUB_ENV"
+          {
+            echo "KEY_PASSWORD<<__KS_EOF__"
+            echo "${KEY_PASS}"
+            echo "__KS_EOF__"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        env:
+          GH_TOKEN: ${{ secrets.REPO_SECRETS_TOKEN }}
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          APP_HEADER: ${{ secrets.APP_HEADER }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL}" ] || [ -z "${APP_HEADER}" ]; then
+            echo "::error::WORKER_URL and APP_HEADER repository secrets must be set."
+            exit 1
+          fi
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Verify signature and rename APK
+        run: |
+          set -euo pipefail
+          ls -la app/build/outputs/apk/release/
+          APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Signed app-release.apk was not produced. Check the signing configuration."
+            exit 1
+          fi
+          cp "$APK" my-style-release.apk
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose --print-certs my-style-release.apk
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging my-style-release.apk | grep -E "^(package|application-label|launchable-activity|sdkVersion|targetSdkVersion|native-code)" || true
+          sha256sum my-style-release.apk
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: my-style-release-apk
+          path: my-style-release.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Create GitHub Release (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          NOTES="Signed release APK for My Style, built by GitHub Actions (run ${GITHUB_RUN_NUMBER}). Works on old and new Android phones (single universal APK, Android 8.0+)."
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" my-style-release.apk --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$TAG" my-style-release.apk --repo "${GITHUB_REPOSITORY}" --title "My Style ${TAG}" --notes "${NOTES}" --latest
+          fi
+          echo "Release URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/my-style-release.apk"

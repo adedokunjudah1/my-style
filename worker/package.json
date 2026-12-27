@@ -1,0 +1,14 @@
+{
+  "name": "my-style-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Worker backend for the My Style Android app. Uses only Workers AI FLUX.2 Klein 9B / 4B.",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}
