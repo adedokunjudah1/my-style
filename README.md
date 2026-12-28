@@ -32,8 +32,8 @@ Personal Android app with a dark gallery theme and gold accent. No login, no ads
 - **Result view**: large image, Regenerate, Save to Gallery, Share, Compare slider with the
   original, Try Another Style (keeps the image), Favorite, Delete.
 - **History**: local gallery of original + result pairs. Works offline.
-- **Settings**: Model (Klein 9B Best / Klein 4B Fast), Output (Keep Aspect Ratio / Square),
-  Notifications (On / Off).
+- **Settings**: AI usage today (used / 10,000 neurons, next recycle time), Model (Klein 4B Fast / Klein 9B Best),
+  Output (Keep Aspect Ratio / Square), Notifications (On / Off).
 
 ## Build secrets
 
@@ -66,6 +66,7 @@ Run **Build Release APK** from the GitHub Actions tab (or push to `main`):
 ## Worker backend
 
 See `worker/README.md`. It uses only Workers AI models
-`@cf/black-forest-labs/flux-2-klein-9b` (default) and `@cf/black-forest-labs/flux-2-klein-4b`
-(fast fallback), checks the hidden header, rate limits per IP, and returns clear errors for quota,
-timeout, model errors and invalid images.
+`@cf/black-forest-labs/flux-2-klein-4b` (default, fast) and `@cf/black-forest-labs/flux-2-klein-9b`
+(best quality), checks the hidden header, rate limits per IP, serves live neuron usage at
+`GET /usage`, and returns clear errors for quota (with the next reset time), timeout, model
+errors and invalid images.

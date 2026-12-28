@@ -3,11 +3,15 @@ main = "src/index.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
+[vars]
+CF_ACCOUNT_ID = "849f3e9fe018ad3fde451162ed41861b"
+
 [ai]
 binding = "AI"
 
 [observability]
 enabled = true
 
-# APP_HEADER is stored as a Worker secret (never in this file):
+# Secrets are stored as Worker secrets (never in this file):
 #   npx wrangler secret put APP_HEADER
+#   npx wrangler secret put CF_ANALYTICS_TOKEN  (Cloudflare API token, Account Analytics: Read)

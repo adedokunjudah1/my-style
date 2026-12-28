@@ -30,8 +30,8 @@ android {
         applicationId = "com.adedokunjudah1.mystyle"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         // Hidden values baked in at build time.
         buildConfigField("String", "WORKER_URL", "\"${secret("WORKER_URL")}\"")

@@ -4,7 +4,7 @@
  * POST /  (multipart/form-data)
  *   image   : binary image (jpeg / png / webp)
  *   prompt  : final style prompt (string)
- *   model   : "9b" (default) or "4b"
+ *   model   : "4b" (default) or "9b"
  *   width   : optional output width  (256-1920)
  *   height  : optional output height (256-1920)
  *   seed    : optional integer seed
@@ -13,8 +13,10 @@
  * Errors are JSON: { "ok": false, "code": "...", "message": "..." }
  *
  * Uses only Cloudflare Workers AI free models:
- *   @cf/black-forest-labs/flux-2-klein-9b  (default, best)
- *   @cf/black-forest-labs/flux-2-klein-4b  (fast fallback)
+ *   @cf/black-forest-labs/flux-2-klein-4b  (default, fast)
+ *   @cf/black-forest-labs/flux-2-klein-9b  (best quality)
+ *
+ * GET /health, GET /usage
  */
 
 const MODEL_9B = "@cf/black-forest-labs/flux-2-klein-9b";
@@ -30,6 +32,21 @@ const RATE_LIMIT_WINDOW_SEC = 600;
 
 const HEADER_NAME = "x-my-style-key";
 
+// Free Workers AI allocation: 10,000 neurons per account per UTC day.
+const NEURON_LIMIT = 10000;
+const USAGE_CACHE_SEC = 60;
+
+/** Next daily reset: 00:00 UTC of the next day (epoch ms). */
+function nextResetMs(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+}
+
+function utcHHMM(ms) {
+  const d = new Date(ms);
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+}
+
 function json(status, body, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -41,8 +58,8 @@ function json(status, body, extraHeaders = {}) {
   });
 }
 
-function fail(status, code, message, extraHeaders = {}) {
-  return json(status, { ok: false, code, message }, extraHeaders);
+function fail(status, code, message, extraHeaders = {}, extra = {}) {
+  return json(status, { ok: false, code, message, ...extra }, extraHeaders);
 }
 
 function timingSafeEqual(a, b) {
@@ -115,7 +132,7 @@ async function checkRateLimit(request) {
   return { ok: true };
 }
 
-function classifyError(err) {
+function classifyError(err, modelChoice = "4b", nowMs = Date.now()) {
   const status = Number(err && (err.status || err.statusCode || err.code)) || 0;
   const raw = String((err && (err.message || err.error || err)) || "Unknown model error");
   const msg = raw.slice(0, 500);
@@ -126,7 +143,17 @@ function classifyError(err) {
     low.includes("too many requests") || low.includes("daily") ||
     low.includes("allocation") || low.includes("credits") || low.includes("neurons")
   ) {
-    return { status: 429, code: "QUOTA_EXCEEDED", message: "Workers AI quota exceeded. Try again later or use the Fast model." };
+    const resetMs = nextResetMs(nowMs);
+    const hhmm = utcHHMM(resetMs);
+    const message = modelChoice === "9b"
+      ? `Daily AI limit reached. Retry after ${hhmm} UTC, or switch to Klein 4B Fast.`
+      : `Daily AI limit reached. Retry after ${hhmm} UTC.`;
+    return {
+      status: 429,
+      code: "QUOTA_EXCEEDED",
+      message,
+      extra: { resetAt: new Date(resetMs).toISOString(), resetAtMs: resetMs },
+    };
   }
   if (
     status === 408 || status === 504 || low.includes("timeout") || low.includes("timed out") ||
@@ -185,7 +212,7 @@ async function handleGenerate(request, env) {
   if (prompt.length < 2) return fail(400, "BAD_REQUEST", "Prompt is required.");
   if (prompt.length > MAX_PROMPT_CHARS) return fail(400, "BAD_REQUEST", "Prompt is too long.");
 
-  const modelChoice = String(form.get("model") || "9b").toLowerCase().trim();
+  const modelChoice = String(form.get("model") || "4b").toLowerCase().trim();
   let model;
   if (modelChoice === "9b" || modelChoice === MODEL_9B) model = MODEL_9B;
   else if (modelChoice === "4b" || modelChoice === MODEL_4B) model = MODEL_4B;
@@ -246,8 +273,8 @@ async function handleGenerate(request, env) {
       timeout,
     ]);
   } catch (err) {
-    const mapped = classifyError(err);
-    return fail(mapped.status, mapped.code, mapped.message);
+    const mapped = classifyError(err, modelChoice);
+    return fail(mapped.status, mapped.code, mapped.message, {}, mapped.extra || {});
   } finally {
     clearTimeout(timer);
   }
@@ -266,6 +293,82 @@ async function handleGenerate(request, env) {
       "x-my-style-model": model,
       "x-my-style-seed": String(seed),
     },
+  });
+}
+
+/** Reads today's neuron usage (UTC day) from the Cloudflare GraphQL analytics API. */
+async function handleUsage(request, env) {
+  const provided = request.headers.get(HEADER_NAME) || "";
+  if (!env.APP_HEADER || !timingSafeEqual(provided, env.APP_HEADER)) {
+    return fail(401, "UNAUTHORIZED", "Not allowed.");
+  }
+
+  const nowMs = Date.now();
+  const resetAtMs = nextResetMs(nowMs);
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  let used = null;
+
+  if (env.CF_ANALYTICS_TOKEN && env.CF_ACCOUNT_ID) {
+    const cache = caches.default;
+    const cacheKey = `https://my-style-usage.internal/v1/${today}`;
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const data = await hit.json();
+        if (data && typeof data.used === "number") used = data.used;
+      }
+    } catch (_) {
+      // Cache read failure falls back to the live query.
+    }
+    if (used === null) {
+      try {
+        const query = `query { viewer { accounts(filter: {accountTag: "${env.CF_ACCOUNT_ID}"}) { aiInferenceAdaptiveGroups(limit: 100, filter: {date_geq: "${today}"}) { sum { totalNeurons } } } } }`;
+        const resp = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`,
+          },
+          body: JSON.stringify({ query }),
+        });
+        const data = await resp.json();
+        if (resp.ok && !data.errors) {
+          const groups = data?.data?.viewer?.accounts?.[0]?.aiInferenceAdaptiveGroups || [];
+          let sum = 0;
+          for (const g of groups) sum += Number(g?.sum?.totalNeurons) || 0;
+          used = sum;
+          try {
+            await cache.put(
+              cacheKey,
+              new Response(JSON.stringify({ used }), {
+                headers: {
+                  "content-type": "application/json",
+                  "cache-control": `public, max-age=${USAGE_CACHE_SEC}`,
+                },
+              })
+            );
+          } catch (_) {
+            // Cache write failure only skips the short cache.
+          }
+        }
+      } catch (_) {
+        // Fall through to the unavailable error.
+      }
+    }
+  }
+
+  if (used === null) {
+    return fail(503, "USAGE_UNAVAILABLE", "Usage data is not available right now.");
+  }
+
+  return json(200, {
+    ok: true,
+    used: Math.round(used),
+    limit: NEURON_LIMIT,
+    today,
+    resetAt: new Date(resetAtMs).toISOString(),
+    resetAtMs,
+    updatedAtMs: nowMs,
   });
 }
 
@@ -291,6 +394,10 @@ export default {
         return fail(401, "UNAUTHORIZED", "Not allowed.");
       }
       return json(200, { ok: true, service: "my-style-api", models: ["9b", "4b"] });
+    }
+
+    if (url.pathname === "/usage" && method === "GET") {
+      return handleUsage(request, env);
     }
 
     if ((url.pathname === "/" || url.pathname === "/generate") && method === "POST") {

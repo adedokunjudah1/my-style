@@ -26,7 +26,7 @@ data class StyleJob(
     val errorMessage: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val favorite: Boolean = false,
-    val model: String = "9b",
+    val model: String = "4b",
     val aspect: String = "keep",
     val strength: Strength = Strength.NORMAL
 ) {
@@ -78,7 +78,7 @@ data class StyleJob(
                 errorMessage = o.optString("errorMessage", ""),
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                 favorite = o.optBoolean("favorite", false),
-                model = o.optString("model", "9b"),
+                model = o.optString("model", "4b"),
                 aspect = o.optString("aspect", "keep"),
                 strength = strength
             )

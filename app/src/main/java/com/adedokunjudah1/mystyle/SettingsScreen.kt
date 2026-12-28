@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,10 +28,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     val s = vm.settings
+    // Refresh usage when Settings opens and every 30 seconds while it is visible.
+    LaunchedEffect(Unit) {
+        while (true) {
+            vm.refreshUsage()
+            delay(30_000)
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -37,19 +52,21 @@ fun SettingsScreen(vm: MainViewModel) {
     ) {
         ScreenTitle("Settings")
 
+        UsageCard(vm)
+
         SettingsLabel("Model")
         RadioRow(
-            title = "Klein 9B Best",
-            subtitle = "Best quality (default)",
-            selected = s.model == "9b",
-            onClick = { vm.updateSettings(s.copy(model = "9b")) }
+            title = "Klein 4B Fast",
+            subtitle = "Faster generation (default)",
+            selected = s.model == "4b",
+            onClick = { vm.updateSettings(s.copy(model = "4b")) }
         )
         Spacer(Modifier.height(8.dp))
         RadioRow(
-            title = "Klein 4B Fast",
-            subtitle = "Faster generation",
-            selected = s.model == "4b",
-            onClick = { vm.updateSettings(s.copy(model = "4b")) }
+            title = "Klein 9B Best",
+            subtitle = "Best quality, uses more neurons",
+            selected = s.model == "9b",
+            onClick = { vm.updateSettings(s.copy(model = "9b")) }
         )
 
         SettingsLabel("Output")
@@ -98,6 +115,82 @@ fun SettingsScreen(vm: MainViewModel) {
             )
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun UsageCard(vm: MainViewModel) {
+    val u = vm.usage
+    val fmt = remember {
+        DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Palette.Card)
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "AI usage today",
+                color = Palette.Text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            if (vm.usageLoading) {
+                Text("Updating...", color = Palette.Muted, fontSize = 12.sp)
+            } else {
+                Text(
+                    text = "Refresh",
+                    color = Palette.Gold,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { vm.refreshUsage() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (u != null) {
+            val used = u.used.coerceAtLeast(0)
+            val limit = u.limit.coerceAtLeast(1)
+            Text(
+                text = "${String.format(Locale.US, "%,d", used)} / ${String.format(Locale.US, "%,d", limit)} neurons",
+                color = Palette.Gold,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { (used.toFloat() / limit.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = if (used >= limit) Palette.Red else Palette.Gold,
+                trackColor = Palette.CardHigh
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Next recycle ${fmt.format(Instant.ofEpochMilli(u.resetAtMs))}",
+                color = Palette.Text,
+                fontSize = 13.sp
+            )
+            Text(
+                text = "Used ${fmt.format(Instant.ofEpochMilli(u.updatedAtMs))}",
+                color = Palette.Muted,
+                fontSize = 12.sp
+            )
+        } else if (vm.usageError != null) {
+            Text(vm.usageError.orEmpty(), color = Palette.Muted, fontSize = 13.sp)
+        } else {
+            Text("Loading usage...", color = Palette.Muted, fontSize = 13.sp)
+        }
     }
 }
 

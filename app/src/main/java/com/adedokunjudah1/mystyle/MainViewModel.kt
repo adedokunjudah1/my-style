@@ -41,6 +41,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** One-shot snackbar message. */
     var message by mutableStateOf<String?>(null)
 
+    /** Today's Workers AI usage, shown in Settings. */
+    var usage by mutableStateOf<UsageResult.Success?>(null)
+        private set
+    var usageError by mutableStateOf<String?>(null)
+        private set
+    var usageLoading by mutableStateOf(false)
+        private set
+
     val jobs: StateFlow<List<StyleJob>> = JobStore.jobs
 
     // ---------------- image input ----------------
@@ -119,6 +127,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun markNotificationsAsked() {
         if (!settings.notificationsAsked) updateSettings(settings.copy(notificationsAsked = true))
+    }
+
+    /** Loads today's Workers AI neuron usage from the Worker. */
+    fun refreshUsage() {
+        if (usageLoading) return
+        usageLoading = true
+        viewModelScope.launch {
+            when (val r = withContext(Dispatchers.IO) { ApiClient.fetchUsage() }) {
+                is UsageResult.Success -> {
+                    usage = r
+                    usageError = null
+                }
+                is UsageResult.Failure -> usageError = r.message
+            }
+            usageLoading = false
+        }
     }
 
     // ---------------- queue actions ----------------

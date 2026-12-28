@@ -3,7 +3,7 @@ package com.adedokunjudah1.mystyle
 import android.content.Context
 
 data class AppSettings(
-    val model: String = "9b",          // "9b" = Klein 9B Best, "4b" = Klein 4B Fast
+    val model: String = "4b",          // "4b" = Klein 4B Fast (default), "9b" = Klein 9B Best
     val outputMode: String = "keep",   // "keep" = Keep Aspect Ratio, "square" = Square
     val notifications: Boolean = true,
     val notificationsAsked: Boolean = false
@@ -14,7 +14,7 @@ class Prefs(context: Context) {
         .getSharedPreferences("mystyle_prefs", Context.MODE_PRIVATE)
 
     fun loadSettings(): AppSettings = AppSettings(
-        model = sp.getString("model", "9b") ?: "9b",
+        model = sp.getString("model", "4b") ?: "4b",
         outputMode = sp.getString("output_mode", "keep") ?: "keep",
         notifications = sp.getBoolean("notifications", true),
         notificationsAsked = sp.getBoolean("notifications_asked", false)
